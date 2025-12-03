@@ -36,15 +36,17 @@ const int MAX_DUTY = 255;
 
 // --- 制御パラメータ (要調整) ---
 const int BASE_SPEED = 210; // 基本速度
+const int ROTATION_SPEED = 180; // ★追加: 急旋回時の速度
 // ★左寄りを直すための補正値。右モーターが強すぎるならマイナス、弱いならプラスにする
 const int RIGHT_MOTOR_OFFSET = -10; 
 
 // PD制御ゲイン (挙動を見て調整してください)
-const float Kp = 35.0; // 比例ゲイン（ズレに対する反応の強さ）
-const float Kd = 20.0;  // 微分ゲイン（振動を抑えるブレーキ役）
+const float Kp = 35.0; // 比例ゲイン
+const float Kd = 20.0;  // 微分ゲイン
 
 // 変数
-float last_error = 0; // 前回の偏差（D制御用）
+float last_error = 0;    // 前回の偏差
+float prev_error_val = 0; // ★移動: D制御用の前回値をグローバルへ（リセットしやすくするため）
 
 // --- ロボットの制御用関数 ---
 
@@ -143,7 +145,6 @@ void loop() {
   int sensor_count = 0;
   
   // 各センサーに「重み」をつける
-  // 右端(0)をプラス、左端(7)をマイナスとして計算
   // センサー配置: [7][6][5][4] [3][2][1][0]
   // 重み付け:    -4 -3 -2 -1   +1 +2 +3 +4
   int weights[8] = {4, 3, 2, 1, -1, -2, -3, -4};
@@ -155,6 +156,39 @@ void loop() {
       sensor_count++;
     }
   }
+
+  // ==========================================================
+  // ★追加機能: 急激な右カーブ（直角・鋭角）検出ロジック
+  // 右端(s[0])、その隣(s[1])、さらに隣(s[2]) が全て黒の場合
+  // ==========================================================
+  if (s[0] == 1 && s[1] == 1 && s[2] == 1) {
+    
+    // 1. 一旦停止（慣性を殺すため。不要なら削除可）
+    drive(0, 0);
+    delay(100); 
+
+    // 2. 左端センサー(s[7]=PR_8)が黒を見つけるまで右旋回し続ける
+    // メカナムホイールなので、左前進・右後進でその場旋回（超信地旋回）
+    // ループ条件: PR_8がHIGH(白)である限り回り続ける
+    while (digitalRead(sensor_pins[7]) == HIGH) {
+      drive(ROTATION_SPEED, -ROTATION_SPEED); // 右旋回
+      
+      // 無限ループ防止用のタイムアウト処理が必要ならここに追加
+    }
+
+    // 3. 旋回終了後の後処理
+    drive(0, 0); // 一瞬止めて挙動を安定させる
+    delay(50);   // 短いウェイト
+
+    // ★重要: 強制旋回後はPIDの「前回の誤差」が大きくズレているためリセットする
+    last_error = 0;
+    prev_error_val = 0;
+    
+    // 通常ループに戻るため、今回のloop()処理はここで終了
+    return; 
+  }
+  // ==========================================================
+
 
   // --- 2. PD制御計算 ---
   float error = 0;
@@ -172,12 +206,7 @@ void loop() {
   }
 
   // PD計算: P(比例項) + D(微分項)
-  // errorが正(右寄りのセンサー反応) -> 右へ曲がりたい -> 左モーター上げ、右モーター下げ
-  // errorが負(左寄りのセンサー反応) -> 左へ曲がりたい -> 右モーター上げ、左モーター下げ
-  
   // D制御用に変化量を取得
-  // (注: ループ速度が一定でない簡易実装ではあるが、実用上はこれで機能する)
-  static float prev_error_val = 0;
   float d_term = error - prev_error_val;
   prev_error_val = error;
 
@@ -188,16 +217,11 @@ void loop() {
   int left_speed = BASE_SPEED + turn;
   int right_speed = BASE_SPEED - turn;
 
-  // 値の制限 (MAXスピードを超えないように、また逆回転許容)
+  // 値の制限
   left_speed = constrain(left_speed, -255, 255);
   right_speed = constrain(right_speed, -255, 255);
 
   drive(left_speed, right_speed);
 
-  // デバッグ用 (遅くなるので本番はコメントアウト)
-  // Serial.print("Err:"); Serial.print(error);
-  // Serial.print(" L:"); Serial.print(left_speed);
-  // Serial.print(" R:"); Serial.println(right_speed);
-  
   delay(2); // 計算安定用のごく短いウェイト
 }
